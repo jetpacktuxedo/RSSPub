@@ -4,13 +4,14 @@ use crate::models::{CoverTextColor, CoverTextPosition, CoverTextSize};
 use crate::feed::{Article, ArticleSource};
 use crate::image::process_images;
 use crate::templates::{XhtmlWrapper, MasterToc, TocEntry, SourceToc, ArticleEntry, ArticleTemplate, CategoryGroup, CoverTemplate};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use askama::Template;
 use chrono::Utc;
 use epub_builder::{EpubBuilder, EpubContent, EpubVersion, ReferenceType, ZipLibrary};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::env;
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Cursor, ErrorKind, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use image::{load_from_memory, DynamicImage, GenericImage, GenericImageView, ImageFormat, Rgba};
@@ -19,6 +20,7 @@ use tokio::task::JoinSet;
 use tracing::info;
 
 const EPUB_LANGUAGE_ENV: &str = "RSSPUB_EPUB_LANGUAGE";
+const EPUB_STYLESHEET_PATH: &str = "db/epub.css";
 
 fn resolve_epub_language(value: Option<String>) -> String {
     value
@@ -29,6 +31,17 @@ fn resolve_epub_language(value: Option<String>) -> String {
 
 fn epub_language() -> String {
     resolve_epub_language(env::var(EPUB_LANGUAGE_ENV).ok())
+}
+
+fn add_custom_stylesheet(builder: &mut EpubBuilder<ZipLibrary>, path: &Path) -> Result<()> {
+    let css = match std::fs::read(path) {
+        Ok(css) => css,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).with_context(|| format!("Failed to read {}", path.display())),
+    };
+    builder.stylesheet(css.as_slice())
+        .map_err(|err| anyhow::anyhow!("Failed to bundle {}: {err}", path.display()))?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +143,7 @@ pub(crate) async fn generate_epub_data_with_title<W: Write + Seek + Send + 'stat
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
 
         builder.epub_version(EpubVersion::V33);
+        add_custom_stylesheet(&mut builder, Path::new(EPUB_STYLESHEET_PATH))?;
         builder
             .metadata("author", "RSSPub RSS Book")
             .map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -442,7 +456,32 @@ fn build_source_toc_filenames(sources: &[String]) -> HashMap<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_source_toc_filenames, resolve_epub_language, sanitize_source_slug};
+    use super::{add_custom_stylesheet, build_source_toc_filenames, resolve_epub_language, sanitize_source_slug};
+
+    #[test]
+    fn bundles_optional_epub_stylesheet() {
+        use epub_builder::{EpubBuilder, ZipLibrary};
+        use std::io::{Cursor, Read};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("epub.css");
+        let custom_css = b"blockquote.twitter-tweet { border: 1px solid; }";
+
+        for expected in [&[][..], &custom_css[..]] {
+            if !expected.is_empty() {
+                std::fs::write(&path, expected).unwrap();
+            }
+            let mut builder = EpubBuilder::new(ZipLibrary::new().unwrap()).unwrap();
+            add_custom_stylesheet(&mut builder, &path).unwrap();
+            let mut book = Vec::new();
+            builder.generate(&mut book).unwrap();
+
+            let mut zip = zip::ZipArchive::new(Cursor::new(book)).unwrap();
+            let mut css = Vec::new();
+            zip.by_name("OEBPS/stylesheet.css").unwrap().read_to_end(&mut css).unwrap();
+            assert_eq!(css, expected);
+        }
+    }
 
     #[test]
     fn uses_default_epub_language_when_env_missing() {

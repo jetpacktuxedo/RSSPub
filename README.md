@@ -131,6 +131,9 @@ You can configure the application using environment variables:
 
 If these variables are set, the Web UI and API (except `/opds`) will require authentication.
 
+#### EPUB Stylesheet
+
+Place an optional `epub.css` file in the same directory as `rpub.db` (`/app/db/epub.css` in Docker, or `db/epub.css` relative to the directory where you run RSSPub). With the database volume mounted, add the file to that volume on the host. RSSPub bundles it as `stylesheet.css` in every new EPUB. Edits take effect on the next generation without restarting RSSPub. Remove the file to use the default empty stylesheet.
 
 ### Read It Later
 
